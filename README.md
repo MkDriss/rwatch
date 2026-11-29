@@ -65,6 +65,9 @@ désigne l'attaquant, retrouvé grâce à sa MAC, sans jamais accuser la victime
 - **Alertes JSON** conformes à un contrat stable, au format JSON Lines sur la
   sortie standard. Les messages destinés aux humains passent sur la sortie
   d'erreur : la sortie standard ne contient que des alertes.
+- **Émission HTTP** optionnelle vers un endpoint configurable (POST authentifié
+  par jeton, avec nouvelles tentatives), sur un fil séparé qui ne bloque jamais
+  la capture.
 - **Détection déterministe** : les règles ne lisent jamais l'horloge système,
   seulement l'horodatage de capture des paquets. Une capture rejouée donne
   toujours exactement les mêmes alertes.
@@ -92,6 +95,7 @@ désigne l'attaquant, retrouvé grâce à sa MAC, sans jamais accuser la victime
 | `alert` | La struct `Alert`, traduction Rust du contrat JSON |
 | `config` | Lecture, fusion et validation des fichiers de configuration TOML |
 | `mqtt` | Réassemblage et décodage MQTT (via rnifler), événements MQTT |
+| `emit` | Fil d'émission séparé, file bornée, destinations (stdout, HTTP) |
 
 Le paquet contient une bibliothèque (`src/lib.rs`, toute la logique) et un
 binaire (`src/main.rs`, l'interface en ligne de commande). La capture libpcap, le
@@ -288,6 +292,32 @@ Chaque alerte est un objet JSON sur une ligne :
 `source_ip` et `source_mac` permettent à un consommateur d'identifier l'objet
 fautif, par exemple pour révoquer son identité.
 
+## Émission des alertes
+
+Les alertes partent sur un **fil séparé**, pour qu'une destination lente ne
+bloque jamais la capture : la boucle de capture dépose l'alerte dans une file
+bornée et continue aussitôt. Si la file sature (consommateur mort), les alertes
+excédentaires sont comptées et signalées, jamais mises en attente au prix de la
+capture.
+
+- **stdout** : toujours actif (JSON Lines).
+- **HTTP** : actif si `[output.http]` est configurée. Chaque alerte est postée
+  (`POST`, `Content-Type: application/json`) avec un en-tête
+  `Authorization: Bearer <jeton>`. Un échec réessayable (5xx, réseau) est
+  retenté avec un back-off, puis l'alerte est abandonnée (le consommateur
+  tolère les doublons) ; un refus définitif (4xx) n'est pas réessayé.
+
+Le jeton n'est jamais écrit dans la configuration : `token_file` nomme un
+fichier à accès restreint (chmod 600), lu au démarrage. rwatch refuse de
+démarrer si l'endpoint est configuré mais le jeton absent, vide, ou si le
+fichier est lisible par d'autres.
+
+```toml
+[output.http]
+endpoint = "https://dashboard.exemple/alerts"
+token_file = "/etc/rwatch/token"
+```
+
 ## Tests
 
 ```console
@@ -333,7 +363,7 @@ dédoublement du Client ID, les connexions à Client ID vide étant ignorées).
 - [x] Contrat d'alerte JSON et moteur de règles
 - [x] ARP-001 : empoisonnement ARP, avec tests de rejeu
 - [x] Configuration par fichier (associations de confiance, seuils, gravités)
-- [ ] Émission des alertes vers un endpoint HTTP configurable
+- [x] Émission des alertes vers un endpoint HTTP configurable
 - [x] Validation en conditions réelles sur le labo (attaque ARP détectée, test de non-régression)
 - [ ] SCAN-001 : détection de scan de ports
 - [x] MQTT-001 : usurpation de Client ID

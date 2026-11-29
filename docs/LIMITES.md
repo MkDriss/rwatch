@@ -87,6 +87,20 @@ rwatch).
   (champs facultatifs). C'est cohérent avec la règle des champs minimum du
   contrat, mais les consommateurs doivent gérer les deux.
 
+### Émission HTTP
+
+- Si la file d'émission sature (endpoint injoignable durablement), les alertes
+  excédentaires sont PERDUES (comptées et signalées) : c'est un choix assumé,
+  mieux vaut perdre une alerte que bloquer la capture. Une file plus grande
+  réduit le risque sans l'éliminer.
+- Une alerte réessayée sans succès finit par être abandonnée : elle n'atteint
+  jamais le consommateur. Le dashboard ne doit donc pas supposer recevoir
+  TOUTES les alertes ; le flux stdout (ou un fichier) reste la trace complète.
+- Le consommateur doit tolérer les doublons (une alerte peut être reçue puis
+  réessayée si la réponse 2xx s'est perdue).
+- Pas encore de vérification du certificat TLS configurable (mTLS prévu au
+  mois 5) : en HTTPS, la validation par défaut de la bibliothèque s'applique.
+
 ### Configuration
 
 - Les fichiers sont lus une seule fois, au démarrage : toute modification

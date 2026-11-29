@@ -46,6 +46,7 @@
 //! - un fichier inclus ne contient que des sections `[rules.*]` : pas de
 //!   réglage global, et pas d'inclusion imbriquée (ni boucle ni cascade).
 
+use crate::emit_http::HttpConfig;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
@@ -69,6 +70,7 @@ use crate::detect::{Rule, arp_spoof, mqtt_impersonation};
 #[serde(default, deny_unknown_fields)]
 pub struct FileConfig {
     pub capture: CaptureSection,
+    pub output: OutputSection,
     pub rules: RulesSection,
     /// Fichier où chaque section de règle a été définie (rempli par `load`,
     /// jamais lu dans le TOML) : sert à détecter les doublons et à afficher
@@ -105,6 +107,39 @@ impl Default for CaptureSection {
             decode_mqtt: false,
         }
     }
+}
+
+/// Section `[output]` : où envoyer les alertes. stdout est toujours actif ;
+/// la sous-section `[output.http]` ajoute une destination HTTP si présente.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OutputSection {
+    pub http: Option<HttpSection>,
+}
+
+/// Section `[output.http]`. Présente = destination HTTP active.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HttpSection {
+    /// URL complète de l'endpoint (http ou https).
+    pub endpoint: String,
+    /// Chemin d'un fichier contenant le jeton Bearer (une ligne). JAMAIS le
+    /// jeton en clair ici : ce fichier n'est pas versionné, et doit être à
+    /// accès restreint (0400). Lu au démarrage.
+    pub token_file: PathBuf,
+    /// Nombre de nouvelles tentatives sur échec réessayable (défaut 5).
+    #[serde(default = "default_max_retries")]
+    pub max_retries: u32,
+    /// Délai max d'un POST, en secondes (défaut 5).
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+fn default_max_retries() -> u32 {
+    5
+}
+fn default_timeout_secs() -> u64 {
+    5
 }
 
 /// Section `[rules]` du fichier principal : la liste des fichiers inclus,
@@ -406,6 +441,24 @@ impl FileConfig {
         )
     }
 
+    /// Construit la configuration de la destination HTTP, si `[output.http]`
+    /// est présente. Lit le jeton depuis son fichier et refuse de démarrer si
+    /// quelque chose cloche : pas d'émission HTTP non authentifiée.
+    pub fn http_config(&self) -> Result<Option<HttpConfig>, ConfigError> {
+        let Some(http) = &self.output.http else {
+            return Ok(None);
+        };
+        let token = read_token(&http.token_file)?;
+        Ok(Some(HttpConfig {
+            endpoint: http.endpoint.clone(),
+            token,
+            max_retries: http.max_retries,
+            backoff_base: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(30),
+            timeout: Duration::from_secs(http.timeout_secs),
+        }))
+    }
+
     /// Valide la configuration de TOUTES les règles (activées ou non), puis
     /// construit les règles actives, dans un ordre fixe.
     pub fn rules(&self) -> Result<Vec<Box<dyn Rule>>, ConfigError> {
@@ -456,6 +509,44 @@ fn describe_rule(id: &str, enabled: bool, origin: Option<&PathBuf>) -> String {
         Some(path) => format!("{id} : {state} ({})", path.display()),
         None => format!("{id} : {state} (valeurs par défaut)"),
     }
+}
+
+/// Lit le jeton Bearer depuis son fichier : une ligne, non vide, et le fichier
+/// ne doit pas être lisible par d'autres que son propriétaire (comme une clé
+/// SSH). Le jeton n'est jamais affiché.
+fn read_token(path: &Path) -> Result<String, ConfigError> {
+    let brut = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let token = brut.trim().to_string();
+    if token.is_empty() {
+        return Err(ConfigError::Invalid(format!(
+            "fichier de jeton {} vide",
+            path.display()
+        )));
+    }
+    // Droits : refuser un fichier lisible par le groupe ou les autres.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path)
+            .map_err(|source| ConfigError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Err(ConfigError::Invalid(format!(
+                "fichier de jeton {} accessible par d'autres (mode {:o}) :                  attendu 0400 ou 0600 (chmod 600 {})",
+                path.display(),
+                mode & 0o777,
+                path.display()
+            )));
+        }
+    }
+    Ok(token)
 }
 
 /// Lit un fichier de configuration en texte.

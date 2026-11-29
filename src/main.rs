@@ -21,6 +21,7 @@ use rwatch::config::FileConfig;
 use rwatch::decode::{self, Arp, ArpOp, Content, Frame, Ipv4Sender};
 use rwatch::detect::Engine;
 use rwatch::emit::{Emitter, JsonLines, Sink};
+use rwatch::emit_http::HttpSink;
 use rwatch::mqtt::{MqttDecoder, MqttEvent, MqttPacket};
 
 /// Filtre BPF utilisé si ni la ligne de commande ni le fichier de
@@ -121,6 +122,9 @@ fn run_cli() -> Result<(), Box<dyn Error>> {
     if decode_mqtt {
         eprintln!("[*] Décodage MQTT actif");
     }
+    // Destination HTTP : construite AVANT d'ouvrir la capture (lecture du jeton,
+    // vérif des droits) pour échouer tôt si la config est mauvaise.
+    let http_config = config.http_config()?;
 
     // Les deux branches ouvrent un type de capture DIFFÉRENT
     // (`Capture<Offline>` / `Capture<Active>`) : chacune appelle donc `run`,
@@ -132,7 +136,7 @@ fn run_cli() -> Result<(), Box<dyn Error>> {
                 path.display()
             );
             let cap = rnifler::capture::open_offline(path, &filter)?;
-            run(cap, engine, decode_mqtt, &args)
+            run(cap, engine, decode_mqtt, http_config, &args)
         }
         (None, Some(interface)) => {
             let mode = if config.capture.promiscuous {
@@ -146,7 +150,7 @@ fn run_cli() -> Result<(), Box<dyn Error>> {
             let mut options = rnifler::capture::LiveOptions::default();
             options.promiscuous = config.capture.promiscuous;
             let cap = rnifler::capture::open_live_with(interface, &filter, options)?;
-            run(cap, engine, decode_mqtt, &args)
+            run(cap, engine, decode_mqtt, http_config, &args)
         }
         // Impossible : clap exige --interface quand --read est absent.
         (None, None) => unreachable!("clap impose --interface ou --read"),
@@ -158,15 +162,21 @@ fn run<T: Activated + ?Sized>(
     cap: Capture<T>,
     mut engine: Engine,
     decode_mqtt: bool,
+    http_config: Option<rwatch::emit_http::HttpConfig>,
     args: &Args,
 ) -> Result<(), Box<dyn Error>> {
     // L'analyseur MQTT n'est créé que si quelqu'un en a besoin (règle MQTT ou
     // decode_mqtt) : pas de réassemblage TCP inutile sinon.
     let mut mqtt = decode_mqtt.then(MqttDecoder::new);
 
-    // Destinations d'alertes : stdout toujours actif. Le fil d'émission tourne
-    // à part pour qu'une destination lente ne bloque jamais la capture.
-    let sinks: Vec<Box<dyn Sink>> = vec![Box::new(JsonLines::new(io::stdout(), "stdout"))];
+    // Destinations d'alertes : stdout toujours actif, HTTP si [output.http] est
+    // configurée. Le fil d'émission tourne à part pour qu'une destination lente
+    // ne bloque jamais la capture.
+    let mut sinks: Vec<Box<dyn Sink>> = vec![Box::new(JsonLines::new(io::stdout(), "stdout"))];
+    if let Some(http) = http_config {
+        eprintln!("[*] Émission HTTP vers {} (jeton chargé)", http.endpoint);
+        sinks.push(Box::new(HttpSink::new(http)));
+    }
     let (mut emitter, emit_handle) = Emitter::start(sinks);
 
     let mut stats = Stats::default();
