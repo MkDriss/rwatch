@@ -20,8 +20,12 @@
 # Décommentez [output.http] pour poster aussi chaque alerte vers un endpoint.
 # [output.http]
 # endpoint = "https://192.0.2.1:8443/alerts"
-# Chemin d'un fichier contenant le jeton Bearer (une ligne), à accès restreint
-# (chmod 600). JAMAIS le jeton en clair ici : ce fichier n'est pas versionné.
+# Jeton Bearer. Deux façons de le fournir (au moins une requise) :
+# - credential : nom d'un crédential systemd (recommandé en service). rwatch le
+#   lit dans $CREDENTIALS_DIRECTORY, fourni par LoadCredential=.
+# credential = "token"
+# - token_file : chemin d'un fichier à accès restreint (chmod 600), pour un
+#   usage hors systemd. JAMAIS le jeton en clair dans ce fichier de config.
 # token_file = "/etc/rwatch/token"
 # max_retries = 5      # nouvelles tentatives sur échec réessayable (5xx, réseau)
 # timeout_secs = 5     # délai max d'un POST

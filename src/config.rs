@@ -123,10 +123,18 @@ pub struct OutputSection {
 pub struct HttpSection {
     /// URL complète de l'endpoint (http ou https).
     pub endpoint: String,
-    /// Chemin d'un fichier contenant le jeton Bearer (une ligne). JAMAIS le
-    /// jeton en clair ici : ce fichier n'est pas versionné, et doit être à
-    /// accès restreint (0400). Lu au démarrage.
-    pub token_file: PathBuf,
+    /// Nom d'un crédential systemd (`LoadCredential=`). S'il est défini ET que
+    /// `$CREDENTIALS_DIRECTORY` existe, le jeton est lu dans ce répertoire,
+    /// sous ce nom. C'est le mécanisme recommandé en service : le secret n'est
+    /// ni dans la config, ni dans l'environnement propagé aux enfants.
+    #[serde(default)]
+    pub credential: Option<String>,
+    /// Chemin d'un fichier contenant le jeton Bearer (une ligne), pour un usage
+    /// HORS systemd. À accès restreint (chmod 600). Utilisé si `credential`
+    /// n'est pas résolu. Au moins l'un des deux (`credential`, `token_file`)
+    /// doit être exploitable.
+    #[serde(default)]
+    pub token_file: Option<PathBuf>,
     /// Nombre de nouvelles tentatives sur échec réessayable (défaut 5).
     #[serde(default = "default_max_retries")]
     pub max_retries: u32,
@@ -448,7 +456,7 @@ impl FileConfig {
         let Some(http) = &self.output.http else {
             return Ok(None);
         };
-        let token = read_token(&http.token_file)?;
+        let token = resolve_token(http)?;
         Ok(Some(HttpConfig {
             endpoint: http.endpoint.clone(),
             token,
@@ -508,6 +516,38 @@ fn describe_rule(id: &str, enabled: bool, origin: Option<&PathBuf>) -> String {
     match origin {
         Some(path) => format!("{id} : {state} ({})", path.display()),
         None => format!("{id} : {state} (valeurs par défaut)"),
+    }
+}
+
+/// Résout le jeton Bearer de la destination HTTP.
+///
+/// Ordre : d'abord le crédential systemd (si `credential` est défini ET que
+/// `$CREDENTIALS_DIRECTORY` existe, lire `<dir>/<credential>`), sinon le
+/// fichier `token_file`. Dans les deux cas, les droits du fichier sont
+/// vérifiés (comme une clé SSH). Refuse de démarrer si aucune source n'est
+/// exploitable : pas d'émission HTTP non authentifiée.
+fn resolve_token(http: &HttpSection) -> Result<String, ConfigError> {
+    // 1. Crédential systemd.
+    if let Some(name) = &http.credential {
+        if let Some(dir) = std::env::var_os("CREDENTIALS_DIRECTORY") {
+            let path = Path::new(&dir).join(name);
+            return read_token(&path);
+        }
+        // `credential` demandé mais hors contexte systemd : on tente le
+        // fichier si fourni, sinon c'est une erreur claire.
+        if http.token_file.is_none() {
+            return Err(ConfigError::Invalid(format!(
+                "[output.http] credential = \"{name}\" demandé, mais                  $CREDENTIALS_DIRECTORY est absent (hors service systemd ?)                  et aucun token_file de secours n'est configuré"
+            )));
+        }
+    }
+    // 2. Fichier de secours.
+    match &http.token_file {
+        Some(path) => read_token(path),
+        None => Err(ConfigError::Invalid(
+            "[output.http] ni credential résolu ni token_file : impossible de              charger le jeton d'authentification"
+                .to_string(),
+        )),
     }
 }
 

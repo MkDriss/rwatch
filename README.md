@@ -372,7 +372,7 @@ dédoublement du Client ID, les connexions à Client ID vide étant ignorées).
 - [ ] SCAN-001 : détection de scan de ports
 - [x] MQTT-001 : usurpation de Client ID
 - [ ] MQTT-002 : débit de publication anormal
-- [ ] Déploiement sur Raspberry Pi (service systemd, privilèges minimaux)
+- [x] Déploiement sur Raspberry Pi (service systemd, privilèges minimaux)
 - [ ] Détection d'anomalies par apprentissage d'une référence (baseline)
 
 ## Usage responsable
