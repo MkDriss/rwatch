@@ -7,6 +7,8 @@
 
 use std::error::Error;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use rwatch::capture;
@@ -23,7 +25,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut tracker = SilenceTracker::new();
     let mut start: Option<Duration> = None;
     let mut end = Duration::ZERO;
-    let seen = capture::for_each_frame(cap, 0, |ts, bytes| -> Result<(), Box<dyn Error>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let seen = capture::for_each_frame(cap, 0, &stop, |ts, bytes| -> Result<(), Box<dyn Error>> {
         start.get_or_insert(ts);
         end = end.max(ts);
         // Une trame malformée est ignorée : elle ne prouve l'activité de personne.

@@ -12,11 +12,13 @@ use std::error::Error;
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use clap::Parser;
 use pcap::{Activated, Capture};
-use rwatch::capture;
+use rwatch::capture::{self, StopFlag};
 use rwatch::config::FileConfig;
 use rwatch::decode::{self, Arp, ArpOp, Content, Frame, Ipv4Sender};
 use rwatch::detect::Engine;
@@ -126,6 +128,13 @@ fn run_cli() -> Result<(), Box<dyn Error>> {
     // vérif des droits) pour échouer tôt si la config est mauvaise.
     let http_config = config.http_config()?;
 
+    // Arrêt propre : SIGTERM (systemd) et SIGINT (Ctrl-C) posent ce drapeau ;
+    // la boucle de capture le consulte et sort proprement, laissant le fil
+    // d'émission vider sa file avant de quitter.
+    let stop: StopFlag = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
+    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
+
     // Les deux branches ouvrent un type de capture DIFFÉRENT
     // (`Capture<Offline>` / `Capture<Active>`) : chacune appelle donc `run`,
     // qui est générique et accepte les deux.
@@ -136,7 +145,7 @@ fn run_cli() -> Result<(), Box<dyn Error>> {
                 path.display()
             );
             let cap = rnifler::capture::open_offline(path, &filter)?;
-            run(cap, engine, decode_mqtt, http_config, &args)
+            run(cap, engine, decode_mqtt, http_config, &stop, &args)
         }
         (None, Some(interface)) => {
             let mode = if config.capture.promiscuous {
@@ -150,7 +159,7 @@ fn run_cli() -> Result<(), Box<dyn Error>> {
             let mut options = rnifler::capture::LiveOptions::default();
             options.promiscuous = config.capture.promiscuous;
             let cap = rnifler::capture::open_live_with(interface, &filter, options)?;
-            run(cap, engine, decode_mqtt, http_config, &args)
+            run(cap, engine, decode_mqtt, http_config, &stop, &args)
         }
         // Impossible : clap exige --interface quand --read est absent.
         (None, None) => unreachable!("clap impose --interface ou --read"),
@@ -163,6 +172,7 @@ fn run<T: Activated + ?Sized>(
     mut engine: Engine,
     decode_mqtt: bool,
     http_config: Option<rwatch::emit_http::HttpConfig>,
+    stop: &StopFlag,
     args: &Args,
 ) -> Result<(), Box<dyn Error>> {
     // L'analyseur MQTT n'est créé que si quelqu'un en a besoin (règle MQTT ou
@@ -183,8 +193,11 @@ fn run<T: Activated + ?Sized>(
     // Horodatage de la première trame : les temps de --verbose lui sont relatifs.
     let mut start: Option<Duration> = None;
 
-    let seen =
-        capture::for_each_frame(cap, args.count, |ts, frame| -> Result<(), Box<dyn Error>> {
+    let seen = capture::for_each_frame(
+        cap,
+        args.count,
+        stop,
+        |ts, frame| -> Result<(), Box<dyn Error>> {
             let frame = match decode::decode(frame) {
                 Ok(frame) => frame,
                 Err(e) => {
@@ -235,7 +248,8 @@ fn run<T: Activated + ?Sized>(
                 }
             }
             Ok(())
-        })?;
+        },
+    )?;
 
     // Arrêt propre : libérer l'emitter ferme la file ; le fil d'émission la
     // vide puis se termine. On attend qu'il ait fini d'écrire avant de quitter.

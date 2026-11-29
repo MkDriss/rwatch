@@ -6,6 +6,8 @@
 //! capture, sans rien savoir de ce que l'appelant en fait.
 
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use pcap::{Activated, Capture, Linktype};
@@ -42,9 +44,14 @@ impl From<pcap::Error> for CaptureError {
     }
 }
 
+/// Un drapeau d'arrêt : passe à `true` quand rwatch doit s'arrêter (signal
+/// SIGTERM/SIGINT). Partagé entre le gestionnaire de signal et la boucle.
+pub type StopFlag = Arc<AtomicBool>;
+
 /// Lit les trames de `cap` et appelle `on_frame(horodatage, octets)` pour
 /// chacune. S'arrête à la fin du fichier, après `limit` trames (`0` = sans
-/// limite), ou à la première erreur renvoyée par `on_frame`.
+/// limite), à la première erreur renvoyée par `on_frame`, ou dès que `stop`
+/// passe à `true` (arrêt demandé).
 ///
 /// Renvoie le nombre de trames lues.
 ///
@@ -53,7 +60,16 @@ impl From<pcap::Error> for CaptureError {
 /// - `E` : le type d'erreur de l'APPELANT. `E: From<CaptureError>` garantit
 ///   qu'une erreur de capture peut s'y convertir : la boucle n'impose pas
 ///   son propre type d'erreur au reste du programme.
-pub fn for_each_frame<T, F, E>(mut cap: Capture<T>, limit: u64, mut on_frame: F) -> Result<u64, E>
+///
+/// Le drapeau est consulté à chaque tour. En capture live, `next_packet` rend
+/// la main au bout du délai d'attente même sans trafic (`TimeoutExpired`), ce
+/// qui garantit un arrêt réactif y compris sur un réseau silencieux.
+pub fn for_each_frame<T, F, E>(
+    mut cap: Capture<T>,
+    limit: u64,
+    stop: &StopFlag,
+    mut on_frame: F,
+) -> Result<u64, E>
 where
     T: Activated + ?Sized,
     F: FnMut(Duration, &[u8]) -> Result<(), E>,
@@ -66,6 +82,9 @@ where
 
     let mut seen: u64 = 0;
     loop {
+        if stop.load(Ordering::Relaxed) {
+            break; // arrêt demandé (signal reçu)
+        }
         match cap.next_packet() {
             Ok(packet) => {
                 seen += 1;
@@ -75,7 +94,8 @@ where
                     break;
                 }
             }
-            // Pas de trame pendant le délai d'attente (capture live) : on continue.
+            // Pas de trame pendant le délai d'attente (capture live) : on
+            // reboucle, ce qui reteste le drapeau d'arrêt.
             Err(pcap::Error::TimeoutExpired) => continue,
             // Fin du fichier de capture.
             Err(pcap::Error::NoMorePackets) => break,

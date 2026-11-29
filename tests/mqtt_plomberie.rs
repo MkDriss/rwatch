@@ -9,7 +9,8 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use common::{ATTAQUANT, PASSERELLE, VICTIME};
@@ -30,21 +31,26 @@ fn connects(frames: &[(Duration, Vec<u8>)]) -> Vec<(String, String, String)> {
 
     let mut decoder = MqttDecoder::new();
     let mut vus = Vec::new();
-    capture::for_each_frame(cap, 0, |ts, bytes| -> Result<(), capture::CaptureError> {
-        if let Ok(frame) = decode::decode(bytes)
-            && let (Content::Tcp(seg), Some(sender)) = (&frame.content, frame.ipv4_sender)
-        {
-            decoder.process(seg, sender, ts, |event: MqttEvent<'_>| {
-                let MqttPacket::Connect { client_id } = event.packet;
-                vus.push((
-                    client_id.to_string(),
-                    event.source.ip.to_string(),
-                    event.source.mac.to_string(),
-                ));
-            });
-        }
-        Ok(())
-    })
+    capture::for_each_frame(
+        cap,
+        0,
+        &Arc::new(AtomicBool::new(false)),
+        |ts, bytes| -> Result<(), capture::CaptureError> {
+            if let Ok(frame) = decode::decode(bytes)
+                && let (Content::Tcp(seg), Some(sender)) = (&frame.content, frame.ipv4_sender)
+            {
+                decoder.process(seg, sender, ts, |event: MqttEvent<'_>| {
+                    let MqttPacket::Connect { client_id } = event.packet;
+                    vus.push((
+                        client_id.to_string(),
+                        event.source.ip.to_string(),
+                        event.source.mac.to_string(),
+                    ));
+                });
+            }
+            Ok(())
+        },
+    )
     .unwrap();
     std::fs::remove_file(&path).ok();
     vus

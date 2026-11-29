@@ -307,6 +307,10 @@ capture.
   retenté avec un back-off, puis l'alerte est abandonnée (le consommateur
   tolère les doublons) ; un refus définitif (4xx) n'est pas réessayé.
 
+À l'arrêt (SIGTERM d'un gestionnaire de service, ou Ctrl-C), rwatch sort
+proprement de sa boucle de capture et laisse le fil d'émission vider sa file
+avant de quitter : aucune alerte déjà levée n'est perdue à l'arrêt.
+
 Le jeton n'est jamais écrit dans la configuration : `token_file` nomme un
 fichier à accès restreint (chmod 600), lu au démarrage. rwatch refuse de
 démarrer si l'endpoint est configuré mais le jeton absent, vide, ou si le
